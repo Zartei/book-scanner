@@ -21,18 +21,20 @@ FLASH_COLOR   = (255, 255, 255)
 BARCODE_COLOR = (0, 255, 128)
 DUP_COLOR     = (0, 140, 255)
 SNAP_COLOR    = (200, 200, 0)
+SHELF_COLOR   = (200, 160, 255)
 
 BARCODE_FORMATS = zxingcpp.BarcodeFormats(zxingcpp.EAN13 | zxingcpp.EAN8 | zxingcpp.UPCA)
 
-BOOKS_DIR  = "books"
-UNREAD_DIR = os.path.join(BOOKS_DIR, "unread")
-DB_PATH    = os.path.join(BOOKS_DIR, "library.db")
+BOOKS_DIR   = "books"
+UNREAD_DIR  = os.path.join(BOOKS_DIR, "unread")
+GAMING_DIR  = os.path.join(BOOKS_DIR, "gaming")
+DB_PATH     = os.path.join(BOOKS_DIR, "library.db")
 
-AUTO_SNAP_SECS = 0.5   # hold still this long to auto-capture
-STICKY_SECS    = 1.5   # keep lock this long after barcode leaves frame
+AUTO_SNAP_SECS = 0.5
+STICKY_SECS    = 1.5
 
-SOUND_SAVED = "/System/Library/Sounds/Glass.aiff"   # snapped
-SOUND_READY = "/System/Library/Sounds/Tink.aiff"    # ready for next book
+SOUND_SAVED = "/System/Library/Sounds/Glass.aiff"
+SOUND_READY = "/System/Library/Sounds/Tink.aiff"
 
 
 def play(sound: str) -> None:
@@ -46,7 +48,11 @@ def _api_key() -> str:
 def valid_isbn(text: str) -> bool:
     if not text.isdigit():
         return False
-    return (len(text) == 13 and text.startswith(("978", "979"))) or len(text) == 12
+    return len(text) == 13 and text.startswith(("978", "979"))
+
+
+def is_upc(text: str) -> bool:
+    return text.isdigit() and len(text) == 12
 
 
 # ── Database ──────────────────────────────────────────────────────────────────
@@ -54,19 +60,26 @@ def valid_isbn(text: str) -> bool:
 def db_connect() -> sqlite3.Connection:
     os.makedirs(BOOKS_DIR, exist_ok=True)
     con = sqlite3.connect(DB_PATH, check_same_thread=False)
-    con.execute("""
+    con.executescript("""
         CREATE TABLE IF NOT EXISTS books (
-            isbn        TEXT PRIMARY KEY,
-            title       TEXT,
-            authors     TEXT,
-            publisher   TEXT,
-            published   TEXT,
-            page_count  INTEGER,
-            categories  TEXT,
-            description TEXT,
-            thumbnail   TEXT,
-            scanned_at  TEXT
-        )
+            isbn             TEXT PRIMARY KEY,
+            title            TEXT,
+            authors          TEXT,
+            publisher        TEXT,
+            published        TEXT,
+            page_count       INTEGER,
+            categories       TEXT,
+            description      TEXT,
+            thumbnail        TEXT,
+            google_books_id  TEXT,
+            google_books_raw TEXT,
+            shelf            INTEGER,
+            scanned_at       TEXT
+        );
+        -- migrate existing DBs that predate new columns
+        ALTER TABLE books ADD COLUMN google_books_id  TEXT;
+        ALTER TABLE books ADD COLUMN google_books_raw TEXT;
+        ALTER TABLE books ADD COLUMN shelf            INTEGER;
     """)
     con.commit()
     return con
@@ -80,8 +93,9 @@ def db_insert(con: sqlite3.Connection, meta: dict) -> None:
     con.execute("""
         INSERT OR REPLACE INTO books
             (isbn, title, authors, publisher, published, page_count,
-             categories, description, thumbnail, scanned_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             categories, description, thumbnail,
+             google_books_id, google_books_raw, shelf, scanned_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         meta.get("isbn", ""),
         meta.get("title", ""),
@@ -92,6 +106,9 @@ def db_insert(con: sqlite3.Connection, meta: dict) -> None:
         json.dumps(meta.get("categories", [])),
         meta.get("description", ""),
         meta.get("thumbnail", ""),
+        meta.get("google_books_id", ""),
+        json.dumps(meta.get("google_books_raw")) if meta.get("google_books_raw") else None,
+        meta.get("shelf"),
         time.strftime("%Y-%m-%dT%H:%M:%S"),
     ))
     con.commit()
@@ -111,17 +128,20 @@ def lookup_google_books(isbn: str, retries: int = 3, backoff: float = 2.0) -> di
             data = resp.json()
             if data.get("totalItems", 0) == 0:
                 return {}
-            info = data["items"][0]["volumeInfo"]
+            item = data["items"][0]
+            info = item["volumeInfo"]
             return {
-                "isbn":        isbn,
-                "title":       info.get("title", ""),
-                "authors":     info.get("authors", []),
-                "publisher":   info.get("publisher", ""),
-                "published":   info.get("publishedDate", ""),
-                "page_count":  info.get("pageCount"),
-                "categories":  info.get("categories", []),
-                "description": info.get("description", ""),
-                "thumbnail":   info.get("imageLinks", {}).get("thumbnail", ""),
+                "isbn":             isbn,
+                "google_books_id":  item.get("id", ""),
+                "google_books_raw": item,
+                "title":            info.get("title", ""),
+                "authors":          info.get("authors", []),
+                "publisher":        info.get("publisher", ""),
+                "published":        info.get("publishedDate", ""),
+                "page_count":       info.get("pageCount"),
+                "categories":       info.get("categories", []),
+                "description":      info.get("description", ""),
+                "thumbnail":        info.get("imageLinks", {}).get("thumbnail", ""),
             }
         except Exception as e:
             if attempt < retries:
@@ -133,16 +153,17 @@ def lookup_google_books(isbn: str, retries: int = 3, backoff: float = 2.0) -> di
     return {}
 
 
-def save_book_async(con: sqlite3.Connection, isbn: str, frame: np.ndarray) -> None:
+def save_book_async(con: sqlite3.Connection, isbn: str, shelf: int, frame: np.ndarray) -> None:
     def _run() -> None:
         meta = lookup_google_books(isbn) if _api_key() else {"isbn": isbn}
         if not meta:
             meta = {"isbn": isbn}
+        meta["shelf"] = shelf
         db_insert(con, meta)
         with open(os.path.join(BOOKS_DIR, f"{isbn}.json"), "w") as f:
             json.dump(meta, f, indent=2, ensure_ascii=False)
         title = meta.get("title") or isbn
-        print(f"  Metadata saved: {title}")
+        print(f"  Metadata saved: {title}  (shelf {shelf})")
         play(SOUND_READY)
 
     cv2.imwrite(os.path.join(BOOKS_DIR, f"{isbn}.jpg"), frame)
@@ -156,19 +177,22 @@ def draw_overlay(
     locked_isbn: str | None,
     is_duplicate: bool,
     count: int,
-    lock_progress: float,   # 0.0 – 1.0
-    auto_snap_secs: float = AUTO_SNAP_SECS,
+    lock_progress: float,
+    auto_snap_secs: float,
+    shelf: int,
 ) -> np.ndarray:
     display = frame.copy()
     h, w = display.shape[:2]
 
-    # Counter + delay badge
-    badge_w = 320
-    cv2.rectangle(display, (w - badge_w, 0), (w, 80), (40, 40, 40), -1)
+    # Top-right badge: count + delay + shelf
+    badge_w = 340
+    cv2.rectangle(display, (w - badge_w, 0), (w, 110), (40, 40, 40), -1)
     cv2.putText(display, f"Scanned: {count}", (w - badge_w + 12, 38),
                 cv2.FONT_HERSHEY_SIMPLEX, 1.2, LABEL_COLOR, 2)
-    cv2.putText(display, f"Delay: {auto_snap_secs:.1f}s  ( i / o )", (w - badge_w + 12, 70),
+    cv2.putText(display, f"Delay: {auto_snap_secs:.1f}s  ( i / o )", (w - badge_w + 12, 72),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.8, LOCKED_COLOR, 1)
+    cv2.putText(display, f"Shelf: {shelf}  ( 1-9 )", (w - badge_w + 12, 102),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8, SHELF_COLOR, 1)
 
     banner_h = 80
 
@@ -179,15 +203,13 @@ def draw_overlay(
 
     elif locked_isbn:
         cv2.rectangle(display, (0, 0), (w, banner_h), (0, 160, 0), -1)
-        cv2.putText(display, f"ISBN: {locked_isbn}", (20, 56),
+        cv2.putText(display, f"ISBN: {locked_isbn}   Shelf {shelf}", (20, 56),
                     cv2.FONT_HERSHEY_SIMPLEX, 1.6, FLASH_COLOR, 3)
 
-        # Progress bar
         bar_y = banner_h + 8
         bar_h = 16
         cv2.rectangle(display, (0, bar_y), (w, bar_y + bar_h), (30, 30, 30), -1)
-        filled = int(w * lock_progress)
-        cv2.rectangle(display, (0, bar_y), (filled, bar_y + bar_h), BARCODE_COLOR, -1)
+        cv2.rectangle(display, (0, bar_y), (int(w * lock_progress), bar_y + bar_h), BARCODE_COLOR, -1)
 
         cv2.putText(display, "S = snapshot   Q = quit", (20, h - 16),
                     cv2.FONT_HERSHEY_SIMPLEX, 1.0, BARCODE_COLOR, 2)
@@ -206,13 +228,13 @@ def draw_overlay(
 def main() -> None:
     os.makedirs(BOOKS_DIR, exist_ok=True)
     os.makedirs(UNREAD_DIR, exist_ok=True)
+    os.makedirs(GAMING_DIR, exist_ok=True)
     con = db_connect()
     count = con.execute("SELECT COUNT(*) FROM books").fetchone()[0]
 
     print(f"\n=== Book Scanner ===")
     print(f"  Library : {DB_PATH}  ({count} books)")
-    print(f"  Auto-snap after {AUTO_SNAP_SECS}s lock")
-    print(f"  S = snapshot   Q = quit\n")
+    print(f"  1-9 = set shelf   i/o = adjust delay   S = snapshot   Q = quit\n")
 
     cap = cv2.VideoCapture(0)
     if not cap.isOpened():
@@ -227,6 +249,7 @@ def main() -> None:
     last_seen: float = 0.0
     lock_start: float = 0.0
     auto_snap_secs = AUTO_SNAP_SECS
+    shelf = 1
 
     try:
         while True:
@@ -237,8 +260,23 @@ def main() -> None:
             display_frame = cv2.flip(frame, 1)
             results = zxingcpp.read_barcodes(frame, formats=BARCODE_FORMATS, try_rotate=True, try_downscale=True)
             isbn = next((r.text for r in results if valid_isbn(r.text)), None)
+            upc  = next((r.text for r in results if not isbn and is_upc(r.text)), None)
 
             now = time.monotonic()
+
+            # UPC-only gaming book — save snapshot to gaming/ immediately
+            if upc and not locked_isbn:
+                upc_path = os.path.join(GAMING_DIR, f"{upc}.jpg")
+                if not os.path.exists(upc_path):
+                    cv2.imwrite(upc_path, frame)
+                    print(f"  Gaming UPC {upc} -> {upc_path}")
+                    play(SOUND_SAVED)
+                    flash = display_frame.copy()
+                    cv2.putText(flash, f"GAMING  {upc}",
+                                (frame.shape[1] // 2 - 320, frame.shape[0] // 2),
+                                cv2.FONT_HERSHEY_SIMPLEX, 2.5, SNAP_COLOR, 5)
+                    cv2.imshow("Book Scanner", flash)
+                    cv2.waitKey(800)
 
             if isbn:
                 last_seen = now
@@ -253,18 +291,18 @@ def main() -> None:
                 is_duplicate = False
                 lock_start = 0.0
 
-            # Auto-snap
             lock_progress = 0.0
             if locked_isbn and not is_duplicate and lock_start:
                 lock_progress = min((now - lock_start) / auto_snap_secs, 1.0)
                 if lock_progress >= 1.0:
-                    save_book_async(con, locked_isbn, frame)
+                    save_book_async(con, locked_isbn, shelf, frame)
                     count += 1
-                    print(f"  [{count}] Saved: {locked_isbn}")
+                    print(f"  [{count}] Saved: {locked_isbn}  shelf {shelf}")
                     play(SOUND_SAVED)
                     flash = display_frame.copy()
-                    cv2.putText(flash, "SAVED!", (frame.shape[1] // 2 - 140, frame.shape[0] // 2),
-                                cv2.FONT_HERSHEY_SIMPLEX, 4.0, FLASH_COLOR, 6)
+                    cv2.putText(flash, f"SAVED!  Shelf {shelf}",
+                                (frame.shape[1] // 2 - 260, frame.shape[0] // 2),
+                                cv2.FONT_HERSHEY_SIMPLEX, 3.5, FLASH_COLOR, 6)
                     cv2.imshow("Book Scanner", flash)
                     cv2.waitKey(500)
                     locked_isbn = None
@@ -272,10 +310,16 @@ def main() -> None:
                     lock_start = 0.0
                     continue
 
-            cv2.imshow("Book Scanner", draw_overlay(display_frame, locked_isbn, is_duplicate, count, lock_progress, auto_snap_secs))
+            cv2.imshow("Book Scanner", draw_overlay(
+                display_frame, locked_isbn, is_duplicate,
+                count, lock_progress, auto_snap_secs, shelf,
+            ))
 
             key = cv2.waitKey(1) & 0xFF
-            if key == ord("i"):
+            if ord("1") <= key <= ord("9"):
+                shelf = key - ord("0")
+                print(f"  Shelf: {shelf}")
+            elif key == ord("i"):
                 auto_snap_secs = max(0.5, auto_snap_secs - 0.5)
                 print(f"  Delay: {auto_snap_secs:.1f}s")
             elif key == ord("o"):

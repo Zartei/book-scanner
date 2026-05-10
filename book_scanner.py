@@ -5,6 +5,7 @@ import time
 import json
 import sqlite3
 import threading
+import subprocess
 import numpy as np
 import requests
 import zxingcpp
@@ -23,31 +24,29 @@ SNAP_COLOR    = (200, 200, 0)
 
 BARCODE_FORMATS = zxingcpp.BarcodeFormats(zxingcpp.EAN13 | zxingcpp.EAN8 | zxingcpp.UPCA)
 
-SCAN_BOX_W = 0.65
-SCAN_BOX_H = 0.50
-
 BOOKS_DIR  = "books"
 UNREAD_DIR = os.path.join(BOOKS_DIR, "unread")
 DB_PATH    = os.path.join(BOOKS_DIR, "library.db")
+
+AUTO_SNAP_SECS = 0.5   # hold still this long to auto-capture
+STICKY_SECS    = 1.5   # keep lock this long after barcode leaves frame
+
+SOUND_SAVED = "/System/Library/Sounds/Glass.aiff"   # snapped
+SOUND_READY = "/System/Library/Sounds/Tink.aiff"    # ready for next book
+
+
+def play(sound: str) -> None:
+    subprocess.Popen(["afplay", sound], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def _api_key() -> str:
     return os.environ.get("GOOGLE_BOOKS_API_KEY", "")
 
 
-def scan_box_rect(w: int, h: int) -> tuple[int, int, int, int]:
-    bw, bh = int(w * SCAN_BOX_W), int(h * SCAN_BOX_H)
-    x1 = (w - bw) // 2
-    y1 = (h - bh) // 2
-    return x1, y1, x1 + bw, y1 + bh
-
-
 def valid_isbn(text: str) -> bool:
     if not text.isdigit():
         return False
     return (len(text) == 13 and text.startswith(("978", "979"))) or len(text) == 12
-
-
 
 
 # ── Database ──────────────────────────────────────────────────────────────────
@@ -101,7 +100,6 @@ def db_insert(con: sqlite3.Connection, meta: dict) -> None:
 # ── Google Books ──────────────────────────────────────────────────────────────
 
 def lookup_google_books(isbn: str, retries: int = 3, backoff: float = 2.0) -> dict:
-    # For UPC-A fall back to raw number search if ISBN conversion didn't help
     query = f"isbn:{isbn}" if len(isbn) == 13 else isbn
     params: dict = {"q": query}
     if _api_key():
@@ -136,7 +134,6 @@ def lookup_google_books(isbn: str, retries: int = 3, backoff: float = 2.0) -> di
 
 
 def save_book_async(con: sqlite3.Connection, isbn: str, frame: np.ndarray) -> None:
-    """Fetch metadata and persist in a background thread — camera stays live."""
     def _run() -> None:
         meta = lookup_google_books(isbn) if _api_key() else {"isbn": isbn}
         if not meta:
@@ -146,6 +143,7 @@ def save_book_async(con: sqlite3.Connection, isbn: str, frame: np.ndarray) -> No
             json.dump(meta, f, indent=2, ensure_ascii=False)
         title = meta.get("title") or isbn
         print(f"  Metadata saved: {title}")
+        play(SOUND_READY)
 
     cv2.imwrite(os.path.join(BOOKS_DIR, f"{isbn}.jpg"), frame)
     threading.Thread(target=_run, daemon=True).start()
@@ -153,30 +151,52 @@ def save_book_async(con: sqlite3.Connection, isbn: str, frame: np.ndarray) -> No
 
 # ── Overlay ───────────────────────────────────────────────────────────────────
 
-def draw_overlay(frame: np.ndarray, locked_isbn: str | None, is_duplicate: bool, count: int) -> np.ndarray:
+def draw_overlay(
+    frame: np.ndarray,
+    locked_isbn: str | None,
+    is_duplicate: bool,
+    count: int,
+    lock_progress: float,   # 0.0 – 1.0
+    auto_snap_secs: float = AUTO_SNAP_SECS,
+) -> np.ndarray:
     display = frame.copy()
     h, w = display.shape[:2]
-    bx1, by1, bx2, by2 = scan_box_rect(w, h)
 
-    cv2.rectangle(display, (w - 180, 0), (w, 44), (40, 40, 40), -1)
-    cv2.putText(display, f"Scanned: {count}", (w - 170, 30),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.7, LABEL_COLOR, 2)
+    # Counter + delay badge
+    badge_w = 320
+    cv2.rectangle(display, (w - badge_w, 0), (w, 80), (40, 40, 40), -1)
+    cv2.putText(display, f"Scanned: {count}", (w - badge_w + 12, 38),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.2, LABEL_COLOR, 2)
+    cv2.putText(display, f"Delay: {auto_snap_secs:.1f}s  ( i / o )", (w - badge_w + 12, 70),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8, LOCKED_COLOR, 1)
+
+    banner_h = 80
 
     if is_duplicate:
-        cv2.rectangle(display, (0, 0), (w, 60), (0, 100, 200), -1)
-        cv2.putText(display, f"Already in library: {locked_isbn}", (20, 42),
-                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, FLASH_COLOR, 2)
+        cv2.rectangle(display, (0, 0), (w, banner_h), (0, 100, 200), -1)
+        cv2.putText(display, f"Already in library: {locked_isbn}", (20, 56),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.4, FLASH_COLOR, 3)
+
     elif locked_isbn:
-        cv2.rectangle(display, (0, 0), (w, 60), (0, 160, 0), -1)
-        cv2.putText(display, f"ISBN: {locked_isbn}", (20, 42),
-                    cv2.FONT_HERSHEY_SIMPLEX, 1.2, FLASH_COLOR, 3)
-        cv2.putText(display, "SPACE = save   S = snapshot   Q = quit", (20, h - 12),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, BARCODE_COLOR, 1)
+        cv2.rectangle(display, (0, 0), (w, banner_h), (0, 160, 0), -1)
+        cv2.putText(display, f"ISBN: {locked_isbn}", (20, 56),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.6, FLASH_COLOR, 3)
+
+        # Progress bar
+        bar_y = banner_h + 8
+        bar_h = 16
+        cv2.rectangle(display, (0, bar_y), (w, bar_y + bar_h), (30, 30, 30), -1)
+        filled = int(w * lock_progress)
+        cv2.rectangle(display, (0, bar_y), (filled, bar_y + bar_h), BARCODE_COLOR, -1)
+
+        cv2.putText(display, "S = snapshot   Q = quit", (20, h - 16),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, BARCODE_COLOR, 2)
+
     else:
-        cv2.putText(display, "Point barcode at camera", (20, 40),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.9, LOCKED_COLOR, 2)
-        cv2.putText(display, "S = snapshot without barcode   Q = quit", (20, h - 12),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, SKIP_COLOR, 1)
+        cv2.putText(display, "Point barcode at camera", (20, 56),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.4, LOCKED_COLOR, 3)
+        cv2.putText(display, "S = snapshot   Q = quit", (20, h - 16),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, SKIP_COLOR, 2)
 
     return display
 
@@ -191,22 +211,22 @@ def main() -> None:
 
     print(f"\n=== Book Scanner ===")
     print(f"  Library : {DB_PATH}  ({count} books)")
-    print(f"  SPACE   = save barcode")
-    print(f"  S       = snapshot (no barcode needed)")
-    print(f"  Q       = quit\n")
+    print(f"  Auto-snap after {AUTO_SNAP_SECS}s lock")
+    print(f"  S = snapshot   Q = quit\n")
 
     cap = cv2.VideoCapture(0)
     if not cap.isOpened():
         print("ERROR: Could not open camera")
         sys.exit(1)
 
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 3840)  # camera clamps to native 1552x1552
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 3840)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 2160)
 
     locked_isbn: str | None = None
     is_duplicate = False
     last_seen: float = 0.0
-    STICKY_SECS = 1.5  # keep lock this long after barcode leaves frame
+    lock_start: float = 0.0
+    auto_snap_secs = AUTO_SNAP_SECS
 
     try:
         while True:
@@ -214,47 +234,62 @@ def main() -> None:
             if not ret:
                 break
 
-            display_frame = cv2.flip(frame, 1)  # mirror for natural movement
+            display_frame = cv2.flip(frame, 1)
             results = zxingcpp.read_barcodes(frame, formats=BARCODE_FORMATS, try_rotate=True, try_downscale=True)
             isbn = next((r.text for r in results if valid_isbn(r.text)), None)
 
+            now = time.monotonic()
+
             if isbn:
-                last_seen = time.monotonic()
+                last_seen = now
                 if isbn != locked_isbn:
                     locked_isbn = isbn
+                    lock_start = now
                     is_duplicate = db_has_isbn(con, isbn)
                     if is_duplicate:
                         print(f"  Duplicate: {isbn} already in library")
-            elif locked_isbn and (time.monotonic() - last_seen) > STICKY_SECS:
+            elif locked_isbn and (now - last_seen) > STICKY_SECS:
                 locked_isbn = None
                 is_duplicate = False
+                lock_start = 0.0
 
-            cv2.imshow("Book Scanner", draw_overlay(display_frame, locked_isbn, is_duplicate, count))
+            # Auto-snap
+            lock_progress = 0.0
+            if locked_isbn and not is_duplicate and lock_start:
+                lock_progress = min((now - lock_start) / auto_snap_secs, 1.0)
+                if lock_progress >= 1.0:
+                    save_book_async(con, locked_isbn, frame)
+                    count += 1
+                    print(f"  [{count}] Saved: {locked_isbn}")
+                    play(SOUND_SAVED)
+                    flash = display_frame.copy()
+                    cv2.putText(flash, "SAVED!", (frame.shape[1] // 2 - 140, frame.shape[0] // 2),
+                                cv2.FONT_HERSHEY_SIMPLEX, 4.0, FLASH_COLOR, 6)
+                    cv2.imshow("Book Scanner", flash)
+                    cv2.waitKey(500)
+                    locked_isbn = None
+                    is_duplicate = False
+                    lock_start = 0.0
+                    continue
+
+            cv2.imshow("Book Scanner", draw_overlay(display_frame, locked_isbn, is_duplicate, count, lock_progress, auto_snap_secs))
 
             key = cv2.waitKey(1) & 0xFF
-
-            if key == ord(" ") and locked_isbn and valid_isbn(locked_isbn) and not is_duplicate:
-                save_book_async(con, locked_isbn, frame)
-                count += 1
-                print(f"  [{count}] Queued: {locked_isbn} (fetching metadata...)")
-                flash = display_frame.copy()
-                cv2.putText(flash, "SAVED!", (frame.shape[1] // 2 - 100, frame.shape[0] // 2),
-                            cv2.FONT_HERSHEY_SIMPLEX, 2.5, FLASH_COLOR, 5)
-                cv2.imshow("Book Scanner", flash)
-                cv2.waitKey(400)
-                locked_isbn = None
-                is_duplicate = False
-
+            if key == ord("i"):
+                auto_snap_secs = max(0.5, auto_snap_secs - 0.5)
+                print(f"  Delay: {auto_snap_secs:.1f}s")
+            elif key == ord("o"):
+                auto_snap_secs = min(5.0, auto_snap_secs + 0.5)
+                print(f"  Delay: {auto_snap_secs:.1f}s")
             elif key in (ord("s"), ord("S")):
                 snap_path = os.path.join(UNREAD_DIR, f"snap_{int(time.time())}.jpg")
                 cv2.imwrite(snap_path, frame)
-                print(f"  Snapshot saved -> {snap_path}")
+                print(f"  Snapshot -> {snap_path}")
                 flash = display_frame.copy()
-                cv2.putText(flash, "SNAPSHOT", (frame.shape[1] // 2 - 130, frame.shape[0] // 2),
-                            cv2.FONT_HERSHEY_SIMPLEX, 2.5, SNAP_COLOR, 5)
+                cv2.putText(flash, "SNAPSHOT", (frame.shape[1] // 2 - 200, frame.shape[0] // 2),
+                            cv2.FONT_HERSHEY_SIMPLEX, 4.0, SNAP_COLOR, 6)
                 cv2.imshow("Book Scanner", flash)
                 cv2.waitKey(400)
-
             elif key in (ord("q"), ord("Q")):
                 break
 

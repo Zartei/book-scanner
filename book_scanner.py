@@ -23,7 +23,7 @@ DUP_COLOR     = (0, 140, 255)
 SNAP_COLOR    = (200, 200, 0)
 SHELF_COLOR   = (200, 160, 255)
 
-BARCODE_FORMATS = zxingcpp.BarcodeFormats(zxingcpp.EAN13 | zxingcpp.EAN8 | zxingcpp.UPCA)
+BARCODE_FORMATS = zxingcpp.BarcodeFormats([zxingcpp.EAN13, zxingcpp.EAN8, zxingcpp.UPCA])
 
 BOOKS_DIR   = "books"
 UNREAD_DIR  = os.path.join(BOOKS_DIR, "unread")
@@ -60,7 +60,7 @@ def is_upc(text: str) -> bool:
 def db_connect() -> sqlite3.Connection:
     os.makedirs(BOOKS_DIR, exist_ok=True)
     con = sqlite3.connect(DB_PATH, check_same_thread=False)
-    con.executescript("""
+    con.execute("""
         CREATE TABLE IF NOT EXISTS books (
             isbn             TEXT PRIMARY KEY,
             title            TEXT,
@@ -75,12 +75,17 @@ def db_connect() -> sqlite3.Connection:
             google_books_raw TEXT,
             shelf            INTEGER,
             scanned_at       TEXT
-        );
-        -- migrate existing DBs that predate new columns
-        ALTER TABLE books ADD COLUMN google_books_id  TEXT;
-        ALTER TABLE books ADD COLUMN google_books_raw TEXT;
-        ALTER TABLE books ADD COLUMN shelf            INTEGER;
+        )
     """)
+    for col, typedef in [
+        ("google_books_id",  "TEXT"),
+        ("google_books_raw", "TEXT"),
+        ("shelf",            "INTEGER"),
+    ]:
+        try:
+            con.execute(f"ALTER TABLE books ADD COLUMN {col} {typedef}")
+        except sqlite3.OperationalError:
+            pass  # column already exists
     con.commit()
     return con
 
@@ -180,6 +185,7 @@ def draw_overlay(
     lock_progress: float,
     auto_snap_secs: float,
     shelf: int,
+    focus_region: tuple | None = None,
 ) -> np.ndarray:
     display = frame.copy()
     h, w = display.shape[:2]
@@ -220,6 +226,18 @@ def draw_overlay(
         cv2.putText(display, "S = snapshot   Q = quit", (20, h - 16),
                     cv2.FONT_HERSHEY_SIMPLEX, 1.0, SKIP_COLOR, 2)
 
+    if focus_region is not None:
+        h2, w2 = display.shape[:2]
+        crop_w, crop_h = w2 // 3, h2 // 3
+        fx, fy = focus_region
+        x1 = max(0, fx - crop_w // 2)
+        y1 = max(0, fy - crop_h // 2)
+        x2 = min(w2, x1 + crop_w)
+        y2 = min(h2, y1 + crop_h)
+        cv2.rectangle(display, (x1, y1), (x2, y2), BARCODE_COLOR, 2)
+        cv2.putText(display, "focus", (x1 + 6, y1 + 24),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, BARCODE_COLOR, 2)
+
     return display
 
 
@@ -234,7 +252,8 @@ def main() -> None:
 
     print(f"\n=== Book Scanner ===")
     print(f"  Library : {DB_PATH}  ({count} books)")
-    print(f"  1-9 = set shelf   i/o = adjust delay   S = snapshot   Q = quit\n")
+    print(f"  1-9 = set shelf   i/o = adjust delay   S = snapshot   Q = quit")
+    print(f"  Left-click = focus region   Right-click = clear focus\n")
 
     cap = cv2.VideoCapture(0)
     if not cap.isOpened():
@@ -250,6 +269,17 @@ def main() -> None:
     lock_start: float = 0.0
     auto_snap_secs = AUTO_SNAP_SECS
     shelf = 1
+    focus_region: tuple | None = None   # (cx, cy) in display coords when user clicks
+
+    def on_mouse(event, x, y, flags, param):
+        nonlocal focus_region
+        if event == cv2.EVENT_LBUTTONDOWN:
+            focus_region = (x, y)
+        elif event == cv2.EVENT_RBUTTONDOWN:
+            focus_region = None
+
+    cv2.namedWindow("Book Scanner")
+    cv2.setMouseCallback("Book Scanner", on_mouse)
 
     try:
         while True:
@@ -258,7 +288,31 @@ def main() -> None:
                 break
 
             display_frame = cv2.flip(frame, 1)
-            results = zxingcpp.read_barcodes(frame, formats=BARCODE_FORMATS, try_rotate=True, try_downscale=True)
+
+            # Click-to-focus: scan a crop around the clicked point first
+            focused_results = []
+            if focus_region is not None:
+                fh, fw = frame.shape[:2]
+                # focus_region is in flipped display coords — mirror x back
+                cx = fw - focus_region[0]
+                cy = focus_region[1]
+                crop_w, crop_h = fw // 3, fh // 3
+                x1 = max(0, cx - crop_w // 2)
+                y1 = max(0, cy - crop_h // 2)
+                x2 = min(fw, x1 + crop_w)
+                y2 = min(fh, y1 + crop_h)
+                crop = frame[y1:y2, x1:x2]
+                gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+                clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
+                enhanced = clahe.apply(gray)
+                blurred = cv2.GaussianBlur(gray, (0, 0), 3)
+                sharp = cv2.addWeighted(gray, 1.5, blurred, -0.5, 0)
+                for variant in [enhanced, sharp, gray]:
+                    focused_results = zxingcpp.read_barcodes(variant, formats=BARCODE_FORMATS, try_rotate=True, try_downscale=True)
+                    if focused_results:
+                        break
+
+            results = focused_results or zxingcpp.read_barcodes(frame, formats=BARCODE_FORMATS, try_rotate=True, try_downscale=True)
             isbn = next((r.text for r in results if valid_isbn(r.text)), None)
             upc  = next((r.text for r in results if not isbn and is_upc(r.text)), None)
 
@@ -266,7 +320,7 @@ def main() -> None:
 
             # UPC-only gaming book — save snapshot to gaming/ immediately
             if upc and not locked_isbn:
-                upc_path = os.path.join(GAMING_DIR, f"{upc}.jpg")
+                upc_path = os.path.join(GAMING_DIR, f"{upc}.png")
                 if not os.path.exists(upc_path):
                     cv2.imwrite(upc_path, frame)
                     print(f"  Gaming UPC {upc} -> {upc_path}")
@@ -312,7 +366,7 @@ def main() -> None:
 
             cv2.imshow("Book Scanner", draw_overlay(
                 display_frame, locked_isbn, is_duplicate,
-                count, lock_progress, auto_snap_secs, shelf,
+                count, lock_progress, auto_snap_secs, shelf, focus_region,
             ))
 
             key = cv2.waitKey(1) & 0xFF
@@ -326,7 +380,7 @@ def main() -> None:
                 auto_snap_secs = min(5.0, auto_snap_secs + 0.5)
                 print(f"  Delay: {auto_snap_secs:.1f}s")
             elif key in (ord("s"), ord("S")):
-                snap_path = os.path.join(UNREAD_DIR, f"snap_{int(time.time())}.jpg")
+                snap_path = os.path.join(UNREAD_DIR, f"snap_{int(time.time())}.png")
                 cv2.imwrite(snap_path, frame)
                 print(f"  Snapshot -> {snap_path}")
                 flash = display_frame.copy()

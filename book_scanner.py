@@ -48,18 +48,6 @@ def valid_isbn(text: str) -> bool:
     return (len(text) == 13 and text.startswith(("978", "979"))) or len(text) == 12
 
 
-def upc_to_isbn13(upc: str) -> str | None:
-    """Convert a 12-digit UPC-A to ISBN-13 if it encodes a bookland EAN."""
-    # Some US book UPCs embed the ISBN-10 — try prepending 978 and recomputing check digit
-    if len(upc) != 12:
-        return None
-    candidate = "978" + upc[1:10]  # strip UPC country prefix, take 9 digits
-    total = sum((3 if i % 2 else 1) * int(d) for i, d in enumerate(candidate))
-    check = (10 - (total % 10)) % 10
-    isbn13 = candidate + str(check)
-    if isbn13.startswith(("978", "979")):
-        return isbn13
-    return None
 
 
 # ── Database ──────────────────────────────────────────────────────────────────
@@ -170,17 +158,8 @@ def draw_overlay(frame: np.ndarray, locked_isbn: str | None, is_duplicate: bool,
     h, w = display.shape[:2]
     bx1, by1, bx2, by2 = scan_box_rect(w, h)
 
-    color = BARCODE_COLOR if (locked_isbn and not is_duplicate) else (DUP_COLOR if is_duplicate else LOCKED_COLOR)
-    cv2.rectangle(display, (bx1, by1), (bx2, by2), color, 2)
-    arm = 20
-    for cx, cy, dx, dy in [(bx1, by1, 1, 1), (bx2, by1, -1, 1), (bx1, by2, 1, -1), (bx2, by2, -1, -1)]:
-        cv2.line(display, (cx, cy), (cx + dx * arm, cy), color, 3)
-        cv2.line(display, (cx, cy), (cx, cy + dy * arm), color, 3)
-    cv2.putText(display, "Align barcode here", (bx1, by1 - 10),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1)
-
-    cv2.rectangle(display, (w - 160, 0), (w, 44), (40, 40, 40), -1)
-    cv2.putText(display, f"Scanned: {count}", (w - 150, 30),
+    cv2.rectangle(display, (w - 180, 0), (w, 44), (40, 40, 40), -1)
+    cv2.putText(display, f"Scanned: {count}", (w - 170, 30),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, LABEL_COLOR, 2)
 
     if is_duplicate:
@@ -221,8 +200,8 @@ def main() -> None:
         print("ERROR: Could not open camera")
         sys.exit(1)
 
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 3840)  # camera clamps to native 1552x1552
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 2160)
 
     locked_isbn: str | None = None
     is_duplicate = False
@@ -236,20 +215,8 @@ def main() -> None:
                 break
 
             display_frame = cv2.flip(frame, 1)  # mirror for natural movement
-            h, w = frame.shape[:2]
-            x1, y1, x2, y2 = scan_box_rect(w, h)
-            crop = frame[y1:y2, x1:x2]
-            results = zxingcpp.read_barcodes(crop, formats=BARCODE_FORMATS, try_rotate=True, try_downscale=True)
-            isbn = None
-            for r in results:
-                if not valid_isbn(r.text):
-                    continue
-                # Try converting UPC-A to ISBN-13
-                if len(r.text) == 12:
-                    isbn = upc_to_isbn13(r.text) or r.text
-                else:
-                    isbn = r.text
-                break
+            results = zxingcpp.read_barcodes(frame, formats=BARCODE_FORMATS, try_rotate=True, try_downscale=True)
+            isbn = next((r.text for r in results if valid_isbn(r.text)), None)
 
             if isbn:
                 last_seen = time.monotonic()

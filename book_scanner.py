@@ -21,10 +21,10 @@ BARCODE_COLOR = (0, 255, 128)
 DUP_COLOR     = (0, 140, 255)
 SNAP_COLOR    = (200, 200, 0)
 
-BARCODE_FORMATS = zxingcpp.BarcodeFormats(zxingcpp.EAN13 | zxingcpp.EAN8)
+BARCODE_FORMATS = zxingcpp.BarcodeFormats(zxingcpp.EAN13 | zxingcpp.EAN8 | zxingcpp.UPCA)
 
-SCAN_BOX_W = 0.45
-SCAN_BOX_H = 0.30
+SCAN_BOX_W = 0.65
+SCAN_BOX_H = 0.50
 
 BOOKS_DIR  = "books"
 UNREAD_DIR = os.path.join(BOOKS_DIR, "unread")
@@ -43,7 +43,23 @@ def scan_box_rect(w: int, h: int) -> tuple[int, int, int, int]:
 
 
 def valid_isbn(text: str) -> bool:
-    return len(text) == 13 and text.isdigit() and text.startswith(("978", "979"))
+    if not text.isdigit():
+        return False
+    return (len(text) == 13 and text.startswith(("978", "979"))) or len(text) == 12
+
+
+def upc_to_isbn13(upc: str) -> str | None:
+    """Convert a 12-digit UPC-A to ISBN-13 if it encodes a bookland EAN."""
+    # Some US book UPCs embed the ISBN-10 — try prepending 978 and recomputing check digit
+    if len(upc) != 12:
+        return None
+    candidate = "978" + upc[1:10]  # strip UPC country prefix, take 9 digits
+    total = sum((3 if i % 2 else 1) * int(d) for i, d in enumerate(candidate))
+    check = (10 - (total % 10)) % 10
+    isbn13 = candidate + str(check)
+    if isbn13.startswith(("978", "979")):
+        return isbn13
+    return None
 
 
 # ── Database ──────────────────────────────────────────────────────────────────
@@ -97,7 +113,9 @@ def db_insert(con: sqlite3.Connection, meta: dict) -> None:
 # ── Google Books ──────────────────────────────────────────────────────────────
 
 def lookup_google_books(isbn: str, retries: int = 3, backoff: float = 2.0) -> dict:
-    params: dict = {"q": f"isbn:{isbn}"}
+    # For UPC-A fall back to raw number search if ISBN conversion didn't help
+    query = f"isbn:{isbn}" if len(isbn) == 13 else isbn
+    params: dict = {"q": query}
     if _api_key():
         params["key"] = _api_key()
     for attempt in range(1, retries + 1):
@@ -217,11 +235,21 @@ def main() -> None:
             if not ret:
                 break
 
+            display_frame = cv2.flip(frame, 1)  # mirror for natural movement
             h, w = frame.shape[:2]
             x1, y1, x2, y2 = scan_box_rect(w, h)
             crop = frame[y1:y2, x1:x2]
             results = zxingcpp.read_barcodes(crop, formats=BARCODE_FORMATS, try_rotate=True, try_downscale=True)
-            isbn = next((r.text for r in results if valid_isbn(r.text)), None)
+            isbn = None
+            for r in results:
+                if not valid_isbn(r.text):
+                    continue
+                # Try converting UPC-A to ISBN-13
+                if len(r.text) == 12:
+                    isbn = upc_to_isbn13(r.text) or r.text
+                else:
+                    isbn = r.text
+                break
 
             if isbn:
                 last_seen = time.monotonic()
@@ -234,7 +262,7 @@ def main() -> None:
                 locked_isbn = None
                 is_duplicate = False
 
-            cv2.imshow("Book Scanner", draw_overlay(frame, locked_isbn, is_duplicate, count))
+            cv2.imshow("Book Scanner", draw_overlay(display_frame, locked_isbn, is_duplicate, count))
 
             key = cv2.waitKey(1) & 0xFF
 
@@ -242,7 +270,7 @@ def main() -> None:
                 save_book_async(con, locked_isbn, frame)
                 count += 1
                 print(f"  [{count}] Queued: {locked_isbn} (fetching metadata...)")
-                flash = frame.copy()
+                flash = display_frame.copy()
                 cv2.putText(flash, "SAVED!", (frame.shape[1] // 2 - 100, frame.shape[0] // 2),
                             cv2.FONT_HERSHEY_SIMPLEX, 2.5, FLASH_COLOR, 5)
                 cv2.imshow("Book Scanner", flash)
@@ -254,7 +282,7 @@ def main() -> None:
                 snap_path = os.path.join(UNREAD_DIR, f"snap_{int(time.time())}.jpg")
                 cv2.imwrite(snap_path, frame)
                 print(f"  Snapshot saved -> {snap_path}")
-                flash = frame.copy()
+                flash = display_frame.copy()
                 cv2.putText(flash, "SNAPSHOT", (frame.shape[1] // 2 - 130, frame.shape[0] // 2),
                             cv2.FONT_HERSHEY_SIMPLEX, 2.5, SNAP_COLOR, 5)
                 cv2.imshow("Book Scanner", flash)

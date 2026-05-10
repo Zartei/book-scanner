@@ -1,0 +1,15 @@
+[project]
+name = "book-scanner"
+version = "0.1.0"
+description = "Personal book inventory scanner using MacBook camera"
+requires-python = ">=3.11"
+dependencies = [
+    "opencv-python>=4.9",
+    "python-dotenv>=1.2.2",
+    "requests>=2.33.1",
+    "zxing-cpp>=3.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

@@ -158,6 +158,12 @@ def lookup_google_books(isbn: str, retries: int = 3, backoff: float = 2.0) -> di
     return {}
 
 
+def shelf_dir(shelf: int) -> str:
+    path = os.path.join(BOOKS_DIR, f"shelf_{shelf}")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
 def save_book_async(con: sqlite3.Connection, isbn: str, shelf: int, frame: np.ndarray) -> None:
     def _run() -> None:
         meta = lookup_google_books(isbn) if _api_key() else {"isbn": isbn}
@@ -165,13 +171,13 @@ def save_book_async(con: sqlite3.Connection, isbn: str, shelf: int, frame: np.nd
             meta = {"isbn": isbn}
         meta["shelf"] = shelf
         db_insert(con, meta)
-        with open(os.path.join(BOOKS_DIR, f"{isbn}.json"), "w") as f:
+        with open(os.path.join(shelf_dir(shelf), f"{isbn}.json"), "w") as f:
             json.dump(meta, f, indent=2, ensure_ascii=False)
         title = meta.get("title") or isbn
         print(f"  Metadata saved: {title}  (shelf {shelf})")
         play(SOUND_READY)
 
-    cv2.imwrite(os.path.join(BOOKS_DIR, f"{isbn}.jpg"), frame)
+    cv2.imwrite(os.path.join(shelf_dir(shelf), f"{isbn}.jpg"), frame)
     threading.Thread(target=_run, daemon=True).start()
 
 

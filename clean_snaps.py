@@ -3,7 +3,7 @@ import os
 import json
 import numpy as np
 import zxingcpp
-from book_scanner import valid_isbn, lookup_google_books, db_connect, db_insert, BOOKS_DIR, UNREAD_DIR, _api_key
+from book_scanner import valid_isbn, lookup_google_books, db_connect, db_insert, shelf_dir, BOOKS_DIR, UNREAD_DIR, _api_key
 
 BARCODE_FORMATS = zxingcpp.BarcodeFormats(zxingcpp.EAN13 | zxingcpp.EAN8 | zxingcpp.UPCA)
 
@@ -56,13 +56,13 @@ def try_decode(img: np.ndarray) -> str | None:
     return None
 
 
-def main() -> None:
-    snaps = sorted(f for f in os.listdir(UNREAD_DIR) if f.lower().endswith(".jpg"))
+def main(shelf: int = 1) -> None:
+    snaps = sorted(f for f in os.listdir(UNREAD_DIR) if f.lower().endswith((".jpg", ".png")))
     if not snaps:
         print("No snapshots found in", UNREAD_DIR)
         return
 
-    print(f"\n=== Clean Snaps ===  ({len(snaps)} images)\n")
+    print(f"\n=== Clean Snaps ===  ({len(snaps)} images)  shelf {shelf}\n")
     con = db_connect()
 
     recovered = 0
@@ -94,10 +94,11 @@ def main() -> None:
         if not meta:
             meta = {"isbn": isbn}
 
+        meta["shelf"] = shelf
         db_insert(con, meta)
-        dest = os.path.join(BOOKS_DIR, f"{isbn}.jpg")
+        dest = os.path.join(shelf_dir(shelf), f"{isbn}.jpg")
         os.rename(path, dest)
-        with open(os.path.join(BOOKS_DIR, f"{isbn}.json"), "w") as f:
+        with open(os.path.join(shelf_dir(shelf), f"{isbn}.json"), "w") as f:
             json.dump(meta, f, indent=2, ensure_ascii=False)
 
         title = meta.get("title") or isbn
@@ -114,4 +115,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    main(shelf=int(sys.argv[1]) if len(sys.argv) > 1 else 1)

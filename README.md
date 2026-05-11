@@ -1,73 +1,129 @@
 # Book Scanner
 
-A personal book inventory scanner using your computer's webcam. It leverages OpenCV and zxing-cpp to scan barcodes (ISBNs/UPCs), queries the Google Books API for metadata, and stores your library in a local SQLite database.
+A webcam-based book inventory scanner. Point your camera at a barcode, and it automatically looks up the book on Google Books and saves it to your local library — organised by physical bookshelf and shelf row.
+
+Built with OpenCV, zxing-cpp, and SQLAlchemy (SQLite by default, PostgreSQL supported).
 
 ## Features
 
-- **Live Barcode Scanning**: Uses your webcam to continuously scan for book barcodes (EAN13, EAN8, UPCA).
-- **Google Books Integration**: Automatically fetches book metadata (title, author, cover, page count, etc.) using the Google Books API.
-- **Local SQLite Library**: Stores all your scanned books in a local, easy-to-query `library.db`.
-- **Physical Shelf Tracking**: Press `1-9` to organize scanned books into different physical shelves.
-- **Snapshot Mode**: Press `S` to take a snapshot of a stubborn barcode. The `clean_snaps.py` script can later apply advanced image processing (CLAHE, sharpening, rotation) to decode it offline.
-- **Gaming/UPC Support**: Automatically detects non-book UPCs and saves them to a separate `gaming` directory.
-- **Visual & Audio Feedback**: On-screen overlays and macOS audio cues when a book is successfully scanned or saved.
+- **Live barcode scanning** — continuous EAN-13/EAN-8 detection via webcam
+- **Named bookshelves** — model your actual bookcases; switch between them with `[`/`]` or the on-screen nav bar
+- **Google Books metadata** — title, authors, publisher, cover, page count fetched automatically
+- **SQLAlchemy backend** — SQLite out of the box; switch to PostgreSQL (or any other supported DB) via `DATABASE_URL`
+- **Snapshot recovery** — press `S` to save a tricky barcode image; `book-scanner-clean` retries it later with enhanced processing
+- **macOS audio feedback** — sound cues on save
 
-## Prerequisites
+## Requirements
 
 - Python 3.11+
-- A webcam (defaults to camera index 0)
-- A Google Books API key (optional, but highly recommended for metadata)
+- A webcam
+- macOS (audio cues and default data path; camera scanning works on other platforms)
+- A Google Books API key (optional, but recommended for metadata)
 
 ## Installation
 
-This project uses `uv` (or `pip`) for dependency management.
+### From GitHub
 
-1. Clone the repository and navigate to the directory:
-   ```bash
-   cd book_scanner
-   ```
+```bash
+uv add git+https://github.com/Zartei/book-scanner
+```
 
-2. Install dependencies:
-   ```bash
-   pip install -r pyproject.toml
-   # Or using uv:
-   uv pip install -e .
-   ```
+### For development
 
-3. Create a `.env` file in the root directory and add your Google Books API key:
-   ```env
-   GOOGLE_BOOKS_API_KEY=your_api_key_here
-   ```
+```bash
+git clone https://github.com/Zartei/book-scanner
+cd book-scanner
+uv sync --extra dev
+```
+
+### PostgreSQL support (optional)
+
+```bash
+uv sync --extra postgres
+```
+
+## Configuration
+
+Create a `.env` file in your working directory:
+
+```env
+GOOGLE_BOOKS_API_KEY=your_key_here
+
+# Optional: use PostgreSQL instead of SQLite
+# DATABASE_URL=postgresql://user:pass@localhost/bookscanner
+
+# Optional: override where data is stored (default: ~/Library/Application Support/book-scanner)
+# BOOK_SCANNER_DATA_DIR=/path/to/your/data
+```
 
 ## Usage
 
-### 1. Live Scanning
-
-Run the main scanner application:
+### First run
 
 ```bash
-python book_scanner.py
+book-scanner
 ```
 
-**Controls during scanning:**
-- `1-9`: Set the current shelf number.
-- `i` / `o`: Adjust the auto-snap delay.
-- `S`: Take a snapshot (saves to `books/unread/` for offline processing).
-- `Q`: Quit the scanner.
-- `Left-Click`: Focus on a specific region of the video feed.
-- `Right-Click`: Clear the focus region.
+On first run you will be prompted to configure your bookshelves — give each physical bookcase a name and tell it how many shelf rows it has. This is saved to `bookshelves.json` in your data directory and only needs to be done once.
 
-### 2. Processing Unread Snapshots
-
-If some barcodes were too difficult to scan live, you can snap them (using `S`) and run the cleanup script later. This script applies various OpenCV image enhancements to rescue the barcode.
+### Scanning
 
 ```bash
-# Process unread snapshots and assign them to shelf 1 (or specify a different shelf)
-python clean_snaps.py 1
+book-scanner
 ```
 
-## Project Structure
+Point the barcode at the camera. Once locked, the book is saved automatically after the snap delay.
 
-- `book_scanner.py`: The main GUI and live-scanning loop.
-- `clean_snaps.py`: Offline processing tool for difficult barcodes.
-- `books/`: The output directory containing the database, JSON metadata, and snapshots.
+**Controls:**
+
+| Key / Action | Effect |
+|---|---|
+| `[` / `]` | Previous / next bookshelf |
+| `1`–`9` | Set shelf row within current bookshelf |
+| `i` / `o` | Decrease / increase auto-snap delay |
+| `S` | Manual snapshot → saved to `unread/` for later |
+| `Q` | Quit |
+| Left-click | Focus scan on a region of the frame |
+
+The nav bar at the top of the window shows all bookshelves as clickable tabs, with `< sh` / `sh >` buttons to step through shelf rows by mouse.
+
+### Recovering difficult barcodes
+
+If a barcode wouldn't scan live, press `S` to save a snapshot. Later, run:
+
+```bash
+book-scanner-clean --bookshelf living_room --shelf 2
+```
+
+This applies CLAHE, sharpening, rotation, and multi-scale retries to decode the image and file the book.
+
+## Data
+
+By default data is stored in:
+
+| Platform | Path |
+|---|---|
+| macOS | `~/Library/Application Support/book-scanner/` |
+| Linux / Windows | `~/.book-scanner/` |
+
+Override with `BOOK_SCANNER_DATA_DIR`.
+
+Structure:
+
+```
+book-scanner/
+├── bookshelves.json          # your bookshelf config
+├── library.db                # SQLite database (or unused if DATABASE_URL is set)
+├── unread/                   # snapshots awaiting processing
+├── living_room/
+│   ├── shelf_1/
+│   │   ├── 9780131103627.jpg
+│   │   └── 9780131103627.json
+│   └── shelf_2/
+└── office/
+    └── shelf_1/
+```
+
+## License
+
+MIT

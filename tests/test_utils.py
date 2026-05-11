@@ -1,11 +1,13 @@
-from utils import valid_isbn, is_upc
+from book_scanner.utils import valid_isbn, is_upc
+
 
 def test_valid_isbn():
     assert valid_isbn("9780131103627") is True
     assert valid_isbn("9798602480376") is True
     assert valid_isbn("123") is False
     assert valid_isbn("9780131103627A") is False
-    assert valid_isbn("8780131103627") is False # Doesn't start with 978/979
+    assert valid_isbn("8780131103627") is False
+
 
 def test_is_upc():
     assert is_upc("012345678912") is True

@@ -1,18 +1,30 @@
 [project]
 name = "book-scanner"
-version = "0.1.0"
+version = "0.2.0"
 description = "Personal book inventory scanner using MacBook camera"
 requires-python = ">=3.11"
 dependencies = [
     "opencv-python>=4.9",
     "python-dotenv>=1.2.2",
     "requests>=2.33.1",
+    "sqlalchemy>=2.0",
     "zxing-cpp>=3.0.0",
 ]
+
+[project.scripts]
+book-scanner       = "book_scanner.scanner:main"
+book-scanner-clean = "book_scanner.clean:main"
+
+[project.optional-dependencies]
+postgres = ["psycopg2-binary>=2.9"]
+dev      = ["pytest>=8.0"]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
-[project.optional-dependencies]
-dev = ["pytest"]
+[tool.hatch.build.targets.wheel]
+packages = ["src/book_scanner"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

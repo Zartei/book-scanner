@@ -1,45 +1,61 @@
-import sqlite3
 import pytest
-from pathlib import Path
-from database import db_connect, db_has_isbn, db_insert
+from sqlalchemy.orm import Session
+from book_scanner.database import get_engine, db_has_isbn, db_upsert, Book
+
 
 @pytest.fixture
-def memory_db():
-    # Use an in-memory database for testing
-    con = sqlite3.connect(":memory:")
-    # Initialize the schema
-    con.execute("""
-        CREATE TABLE books (
-            isbn             TEXT PRIMARY KEY,
-            title            TEXT,
-            authors          TEXT,
-            publisher        TEXT,
-            published        TEXT,
-            page_count       INTEGER,
-            categories       TEXT,
-            description      TEXT,
-            thumbnail        TEXT,
-            google_books_id  TEXT,
-            google_books_raw TEXT,
-            shelf            INTEGER,
-            scanned_at       TEXT
-        )
-    """)
-    yield con
-    con.close()
+def engine():
+    eng = get_engine(db_path=None)  # won't be used — DATABASE_URL override below
+    return eng
 
-def test_db_insert_and_has_isbn(memory_db):
-    assert db_has_isbn(memory_db, "1234567890123") is False
-    
+
+@pytest.fixture
+def mem_engine():
+    import os
+    os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+    eng = get_engine()
+    yield eng
+    del os.environ["DATABASE_URL"]
+
+
+@pytest.fixture
+def session(mem_engine):
+    with Session(mem_engine) as s:
+        yield s
+
+
+def test_upsert_and_has_isbn(session):
     meta = {
-        "isbn": "1234567890123",
-        "title": "Test Book",
-        "shelf": 1
+        "isbn": "9780131103627",
+        "title": "The C Programming Language",
+        "bookshelf": "office",
+        "shelf": 2,
     }
-    db_insert(memory_db, meta)
-    
-    assert db_has_isbn(memory_db, "1234567890123") is True
+    assert db_has_isbn(session, "9780131103627", "office") is False
+    db_upsert(session, meta)
+    assert db_has_isbn(session, "9780131103627", "office") is True
 
-    # Verify the data was actually inserted
-    row = memory_db.execute("SELECT title, shelf FROM books WHERE isbn = ?", ("1234567890123",)).fetchone()
-    assert row == ("Test Book", 1)
+
+def test_upsert_different_bookshelves(session):
+    meta = {"isbn": "9780131103627", "title": "Test", "bookshelf": "living_room", "shelf": 1}
+    db_upsert(session, meta)
+    # Same ISBN but different bookshelf is treated as not found
+    assert db_has_isbn(session, "9780131103627", "office") is False
+    assert db_has_isbn(session, "9780131103627", "living_room") is True
+
+
+def test_book_from_meta_fields():
+    meta = {
+        "isbn": "9780131103627",
+        "title": "Test Book",
+        "authors": ["Author One"],
+        "bookshelf": "office",
+        "shelf": 3,
+        "page_count": 272,
+    }
+    book = Book.from_meta(meta)
+    assert book.isbn == "9780131103627"
+    assert book.title == "Test Book"
+    assert book.shelf == 3
+    assert book.bookshelf == "office"
+    assert '"Author One"' in book.authors

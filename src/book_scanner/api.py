@@ -1,27 +1,26 @@
 import os
 import time
 import requests
-from dotenv import load_dotenv
 
-load_dotenv()
 
 def get_api_key() -> str:
-    """Returns the Google Books API Key from the environment."""
     return os.environ.get("GOOGLE_BOOKS_API_KEY", "")
 
 
 def lookup_google_books(isbn: str, retries: int = 3, backoff: float = 2.0) -> dict:
-    """Queries the Google Books API for metadata by ISBN."""
     query = f"isbn:{isbn}" if len(isbn) == 13 else isbn
     params: dict = {"q": query}
-    
     api_key = get_api_key()
     if api_key:
         params["key"] = api_key
-        
+
     for attempt in range(1, retries + 1):
         try:
-            resp = requests.get("https://www.googleapis.com/books/v1/volumes", params=params, timeout=8)
+            resp = requests.get(
+                "https://www.googleapis.com/books/v1/volumes",
+                params=params,
+                timeout=8,
+            )
             resp.raise_for_status()
             data = resp.json()
             if data.get("totalItems", 0) == 0:

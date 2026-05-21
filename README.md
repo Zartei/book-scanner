@@ -11,13 +11,12 @@ Built with OpenCV, zxing-cpp, and SQLAlchemy (SQLite by default, PostgreSQL supp
 - **Google Books metadata** — title, authors, publisher, cover, page count fetched automatically
 - **SQLAlchemy backend** — SQLite out of the box; switch to PostgreSQL (or any other supported DB) via `DATABASE_URL`
 - **Snapshot recovery** — press `S` to save a tricky barcode image; `book-scanner-clean` retries it later with enhanced processing
-- **macOS audio feedback** — sound cues on save
+- **Audio feedback** — sound cues on save (macOS, Windows, and Linux)
 
 ## Requirements
 
 - Python 3.11+
 - A webcam
-- macOS (audio cues and default data path; camera scanning works on other platforms)
 - A Google Books API key (optional, but recommended for metadata)
 
 ## Installation

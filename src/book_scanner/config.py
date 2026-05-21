@@ -1,3 +1,4 @@
+import pathlib
 import zxingcpp
 
 # Colors (BGR for OpenCV)
@@ -18,6 +19,7 @@ CLEAN_BARCODE_FORMATS = zxingcpp.BarcodeFormats([zxingcpp.EAN13, zxingcpp.EAN8, 
 AUTO_SNAP_SECS = 0.5
 STICKY_SECS    = 1.5
 
-# Audio (macOS system sounds)
-SOUND_SAVED = "/System/Library/Sounds/Glass.aiff"
-SOUND_READY = "/System/Library/Sounds/Tink.aiff"
+# Audio — bundled CC0 WAV tones
+_sounds = pathlib.Path(__file__).parent / "sounds"
+SOUND_SAVED = str(_sounds / "saved.wav")
+SOUND_READY = str(_sounds / "ready.wav")

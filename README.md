@@ -126,3 +126,7 @@ book-scanner/
 ## License
 
 MIT
+
+---
+
+Built by [Zartei](https://zartei.dev)

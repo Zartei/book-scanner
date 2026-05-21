@@ -21,10 +21,11 @@ Built with OpenCV, zxing-cpp, and SQLAlchemy (SQLite by default, PostgreSQL supp
 
 ## Installation
 
-### As a global tool
+### As a global tool (recommended)
 
 ```bash
 uv tool install git+https://github.com/Zartei/book-scanner
+book-scanner
 ```
 
 This puts `book-scanner` and `book-scanner-clean` on your PATH.
@@ -33,8 +34,23 @@ This puts `book-scanner` and `book-scanner-clean` on your PATH.
 
 ```bash
 uv add git+https://github.com/Zartei/book-scanner
+```
+
+Then either use `uv run` to launch within the venv:
+
+```bash
 uv run book-scanner
 ```
+
+Or activate the venv first:
+
+```bash
+source .venv/bin/activate   # macOS / Linux
+.venv\Scripts\activate      # Windows
+book-scanner
+```
+
+> Note: the first launch takes a few seconds to load — you'll see `Starting book-scanner…` while dependencies initialise.
 
 ### For development
 

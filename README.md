@@ -21,10 +21,19 @@ Built with OpenCV, zxing-cpp, and SQLAlchemy (SQLite by default, PostgreSQL supp
 
 ## Installation
 
-### From GitHub
+### As a global tool
+
+```bash
+uv tool install git+https://github.com/Zartei/book-scanner
+```
+
+This puts `book-scanner` and `book-scanner-clean` on your PATH.
+
+### As a project dependency
 
 ```bash
 uv add git+https://github.com/Zartei/book-scanner
+uv run book-scanner
 ```
 
 ### For development

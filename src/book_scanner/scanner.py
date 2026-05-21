@@ -1,80 +1,79 @@
-import cv2
 import sys
 import time
 import json
 import threading
-import numpy as np
-import zxingcpp
 
 from pathlib import Path
-from sqlalchemy.orm import Session
-
-from book_scanner.config import (
-    AUTO_SNAP_SECS, STICKY_SECS, SOUND_SAVED, SOUND_READY,
-    BARCODE_FORMATS,
-)
-from book_scanner.utils import play, valid_isbn, is_upc
-from book_scanner.storage import data_dir, shelf_dir, unread_dir, load_bookshelves, save_bookshelves
-from book_scanner.database import get_engine, db_has_isbn, db_upsert
-from book_scanner.api import lookup_google_books, get_api_key
-from book_scanner.ui import draw_overlay, draw_nav_bar, NAV_H
-
-
-def _setup_bookshelves() -> list[dict]:
-    """Interactive first-run bookshelf setup."""
-    print("\n=== First-time setup: configure your bookshelves ===")
-    print("A bookshelf is a physical bookcase. Each has one or more shelves (rows).")
-    bookshelves = []
-    while True:
-        label = input("\nBookshelf name (e.g. 'Living Room') or Enter to finish: ").strip()
-        if not label:
-            if not bookshelves:
-                print("You need at least one bookshelf.")
-                continue
-            break
-        slug = label.lower().replace(" ", "_")
-        while True:
-            try:
-                n = int(input(f"  How many shelves does '{label}' have? "))
-                if n < 1:
-                    raise ValueError
-                break
-            except ValueError:
-                print("  Please enter a positive number.")
-        bookshelves.append({"slug": slug, "label": label, "shelves": n})
-        print(f"  Added: {label} ({n} shelf{'s' if n > 1 else ''})")
-
-    save_bookshelves(bookshelves)
-    print(f"\nSaved {len(bookshelves)} bookshelf(ves) to {data_dir() / 'bookshelves.json'}")
-    return bookshelves
-
-
-def save_book_async(session: Session, isbn: str, bookshelf_slug: str, shelf: int, frame: np.ndarray) -> None:
-    def _run() -> None:
-        meta = lookup_google_books(isbn) if get_api_key() else {"isbn": isbn}
-        if not meta:
-            meta = {"isbn": isbn}
-        meta["bookshelf"] = bookshelf_slug
-        meta["shelf"] = shelf
-        db_upsert(session, meta)
-
-        dest_dir = shelf_dir(bookshelf_slug, shelf)
-        json_path = dest_dir / f"{isbn}.json"
-        with open(json_path, "w") as f:
-            json.dump(meta, f, indent=2, ensure_ascii=False)
-
-        title = meta.get("title") or isbn
-        print(f"  Metadata saved: {title}  ({bookshelf_slug} / shelf {shelf})")
-        play(SOUND_READY)
-
-    img_path = shelf_dir(bookshelf_slug, shelf) / f"{isbn}.jpg"
-    cv2.imwrite(str(img_path), frame)
-    threading.Thread(target=_run, daemon=True).start()
 
 
 def main() -> None:
+    print("Starting book-scanner…", flush=True)
+
+    import cv2
+    import numpy as np
+    import zxingcpp
+    from sqlalchemy.orm import Session
     from dotenv import load_dotenv
+    from book_scanner.config import (
+        AUTO_SNAP_SECS, STICKY_SECS, SOUND_SAVED, SOUND_READY,
+        BARCODE_FORMATS,
+    )
+    from book_scanner.utils import play, valid_isbn, is_upc
+    from book_scanner.storage import data_dir, shelf_dir, unread_dir, load_bookshelves, save_bookshelves
+    from book_scanner.database import get_engine, db_has_isbn, db_upsert
+    from book_scanner.api import lookup_google_books, get_api_key
+    from book_scanner.ui import draw_overlay, draw_nav_bar, NAV_H
+
     load_dotenv()
+
+    def _setup_bookshelves() -> list[dict]:
+        print("\n=== First-time setup: configure your bookshelves ===")
+        print("A bookshelf is a physical bookcase. Each has one or more shelves (rows).")
+        bookshelves = []
+        while True:
+            label = input("\nBookshelf name (e.g. 'Living Room') or Enter to finish: ").strip()
+            if not label:
+                if not bookshelves:
+                    print("You need at least one bookshelf.")
+                    continue
+                break
+            slug = label.lower().replace(" ", "_")
+            while True:
+                try:
+                    n = int(input(f"  How many shelves does '{label}' have? "))
+                    if n < 1:
+                        raise ValueError
+                    break
+                except ValueError:
+                    print("  Please enter a positive number.")
+            bookshelves.append({"slug": slug, "label": label, "shelves": n})
+            print(f"  Added: {label} ({n} shelf{'s' if n > 1 else ''})")
+
+        save_bookshelves(bookshelves)
+        print(f"\nSaved {len(bookshelves)} bookshelf(ves) to {data_dir() / 'bookshelves.json'}")
+        return bookshelves
+
+    def save_book_async(session: Session, isbn: str, bookshelf_slug: str, shelf: int, frame: np.ndarray) -> None:
+        def _run() -> None:
+            meta = lookup_google_books(isbn) if get_api_key() else {"isbn": isbn}
+            if not meta:
+                meta = {"isbn": isbn}
+            meta["bookshelf"] = bookshelf_slug
+            meta["shelf"] = shelf
+            db_upsert(session, meta)
+
+            dest_dir = shelf_dir(bookshelf_slug, shelf)
+            json_path = dest_dir / f"{isbn}.json"
+            with open(json_path, "w") as f:
+                json.dump(meta, f, indent=2, ensure_ascii=False)
+
+            title = meta.get("title") or isbn
+            print(f"  Metadata saved: {title}  ({bookshelf_slug} / shelf {shelf})")
+            play(SOUND_READY)
+
+        img_path = shelf_dir(bookshelf_slug, shelf) / f"{isbn}.jpg"
+        cv2.imwrite(str(img_path), frame)
+        threading.Thread(target=_run, daemon=True).start()
 
     data = data_dir()
     data.mkdir(parents=True, exist_ok=True)
